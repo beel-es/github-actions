@@ -100,13 +100,54 @@ Bundle multiple OpenAPI YAML files into one using Redocly CLI.
 
 ---
 
-### `npm-publish` (composite) — deprecado
+### `npm-publish` (composite) — deprecated
 
-Usa `NPM_TOKEN`, sube versión en cada ejecución y sigue aunque fallen los tests. No lo uses en repos nuevos: el sustituto es el workflow reutilizable `npm-publish.yml` de abajo.
+Uses a long-lived `NPM_TOKEN`, bumps the version on every run and continues when tests fail. Do not use it in new repositories; use the reusable workflow `npm-publish.yml` below instead.
 
 ---
 
 ## 🌐 Reusable Workflows
+
+### `npm-publish.yml`
+
+Publishes one or more packages with **npm trusted publishing (OIDC)**: no `NPM_TOKEN`, provenance attached, only what passes verification, and idempotent (versions already on npm are skipped, so a run can be retried).
+
+**Inputs:** `packages` (default `.`; several, space separated), `package-manager` (`npm`|`pnpm`), `node-version` (`22`), `verify` (script, default `verify`), `build` (optional script), `require-tag` (the ref must be `v<version>` = package.json), `environment` (default `npm-publish`), `access` (`public`|`restricted`; empty keeps `publishConfig`).
+
+**Output:** `published` — `name@version` list published by the run.
+
+**Caller requirements:** a `npm-publish` environment with required reviewers; a trusted publisher per package on npmjs.com pointing at the caller's workflow file; the first version of a new package is published by hand (npm requires the package to exist).
+
+```yaml
+# .github/workflows/publish.yml
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    uses: beel-es/github-actions/.github/workflows/npm-publish.yml@main
+    with:
+      require-tag: true
+```
+
+pnpm monorepo with changesets (publishes whatever the default branch says is due):
+
+```yaml
+on:
+  push:
+    branches: [main]
+    paths: ['packages/*/package.json']
+jobs:
+  publish:
+    uses: beel-es/github-actions/.github/workflows/npm-publish.yml@main
+    with:
+      package-manager: pnpm
+      packages: packages/a packages/b
+```
+
 
 ### `npm-publish.yml`
 
