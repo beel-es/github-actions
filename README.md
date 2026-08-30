@@ -100,35 +100,54 @@ Bundle multiple OpenAPI YAML files into one using Redocly CLI.
 
 ---
 
-### `npm-publish`
+### `npm-publish` (composite) — deprecado
 
-**Composite action** (use inside a job, not as a standalone workflow)
-
-Regenerate code, build, bump version, and publish to npm.
-
-**Inputs:**
-- `generate-script` (optional) - npm script to run for code generation
-- `build-script` (optional, default: `build`) - npm script to build
-- `skip-tests` (optional, default: `false`) - Skip running tests
-- `npm-token` (required) - npm authentication token
-
-**Outputs:**
-- `published` - Whether package was published
-- `version` - New version number
-
-**Example:**
-
-```yaml
-- uses: beel-es/github-actions/npm-publish@main
-  with:
-    generate-script: 'generate'
-    build-script: 'build'
-    npm-token: ${{ secrets.NPM_TOKEN }}
-```
+Usa `NPM_TOKEN`, sube versión en cada ejecución y sigue aunque fallen los tests. No lo uses en repos nuevos: el sustituto es el workflow reutilizable `npm-publish.yml` de abajo.
 
 ---
 
 ## 🌐 Reusable Workflows
+
+### `npm-publish.yml`
+
+Publica uno o varios paquetes con **trusted publishing de npm (OIDC)**: sin `NPM_TOKEN`, con provenance, solo lo que pasa la verificación, e idempotente (lo que ya está en npm se salta, así que se puede relanzar).
+
+**Inputs:** `packages` (default `.`; varios separados por espacio), `package-manager` (`npm`|`pnpm`), `node-version` (`22`), `verify` (script, default `verify`), `build` (script opcional), `require-tag` (el ref debe ser `v<version>` = package.json), `environment` (default `npm-publish`), `access` (`public`|`restricted`; vacío respeta `publishConfig`).
+
+**Output:** `published` — lista `nombre@versión` publicada.
+
+**Requisitos en el repo llamador:** entorno `npm-publish` con revisores; trusted publisher en npmjs.com por paquete apuntando al fichero del workflow llamador; la primera versión de un paquete nuevo se publica a mano (npm exige que exista).
+
+```yaml
+# .github/workflows/publish.yml
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    uses: beel-es/github-actions/.github/workflows/npm-publish.yml@main
+    with:
+      require-tag: true
+```
+
+Monorepo con pnpm y changesets (publica lo que `master` diga que toca):
+
+```yaml
+on:
+  push:
+    branches: [master]
+    paths: ['packages/*/package.json']
+jobs:
+  publish:
+    uses: beel-es/github-actions/.github/workflows/npm-publish.yml@main
+    with:
+      package-manager: pnpm
+      packages: packages/brand packages/surface
+```
+
 
 ### `sync-from-openapi.yml`
 

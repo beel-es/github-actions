@@ -1,0 +1,121 @@
+# Publica uno o varios paquetes npm desde el ref que lo llama, con trusted
+# publishing (OIDC): sin NPM_TOKEN, con provenance, y solo lo que pasa la
+# verificación. Idempotente: una versión que ya está en npm se salta, así que
+# un job puede relanzarse tras un fallo sin quemar versiones.
+#
+# Requisitos en el repo que lo llama:
+#   - `permissions: { contents: read, id-token: write }` en el job `uses:`.
+#   - Un entorno (por defecto `npm-publish`) con revisores requeridos.
+#   - Cada paquete con trusted publisher configurado en npmjs.com apuntando al
+#     workflow llamador (fichero del caller, no este). La primera versión de un
+#     paquete nuevo se publica a mano: npm exige que exista antes de fiarse.
+name: npm publish (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Directorios de paquete separados por espacios (`.` para un solo paquete).
+        type: string
+        default: '.'
+      package-manager:
+        description: npm o pnpm.
+        type: string
+        default: npm
+      node-version:
+        type: string
+        default: '22'
+      verify:
+        description: Script que debe pasar antes de publicar (typecheck, tests, build…). Vacío para omitir.
+        type: string
+        default: verify
+      build:
+        description: Script de build si `verify` no lo incluye. Vacío para omitir.
+        type: string
+        default: ''
+      require-tag:
+        description: Exigir que el ref sea un tag v<version> igual a package.json (solo con un paquete).
+        type: boolean
+        default: false
+      environment:
+        description: Entorno de GitHub que gatea la publicación.
+        type: string
+        default: npm-publish
+      access:
+        description: public o restricted; vacío respeta publishConfig.access de cada paquete.
+        type: string
+        default: ''
+    outputs:
+      published:
+        description: Lista `nombre@versión` de lo publicado en esta ejecución (vacía si todo estaba ya en npm).
+        value: ${{ jobs.publish.outputs.published }}
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        if: inputs.package-manager == 'pnpm'
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://registry.npmjs.org
+          cache: ${{ inputs.package-manager }}
+
+      # Trusted publishing necesita npm >= 11.5.1; fijado a major para que un
+      # release de npm sin revisar no cambie cómo se publica.
+      - run: npm install -g npm@11
+
+      - name: Install
+        run: |
+          if [ "${{ inputs.package-manager }}" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci; fi
+
+      - name: Verify
+        if: inputs.verify != ''
+        run: ${{ inputs.package-manager }} run ${{ inputs.verify }}
+
+      - name: Build
+        if: inputs.build != ''
+        run: ${{ inputs.package-manager }} run ${{ inputs.build }}
+
+      - name: Check the tag matches the package version
+        if: inputs.require-tag
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "::error::Se publica solo desde un tag v* (ref: $GITHUB_REF)."; exit 1 ;; esac
+          set -- ${{ inputs.packages }}
+          [ "$#" -eq 1 ] || { echo "::error::require-tag solo vale con un paquete."; exit 1; }
+          pkg="$(node -p "require('./$1/package.json').version")"
+          [ "${GITHUB_REF_NAME#v}" = "$pkg" ] || { echo "::error::El tag $GITHUB_REF_NAME no coincide con la versión $pkg."; exit 1; }
+
+      # Sin token: el intercambio OIDC ocurre dentro de npm publish. Lo que ya
+      # está en npm se salta; npm no permite sobrescribir y este paso tampoco.
+      - name: Publish
+        id: publish
+        run: |
+          published=""
+          for dir in ${{ inputs.packages }}; do
+            name="$(node -p "require('./$dir/package.json').name")"
+            version="$(node -p "require('./$dir/package.json').version")"
+            private="$(node -p "require('./$dir/package.json').private === true")"
+            if [ "$private" = true ]; then echo "$name es private: se omite."; continue; fi
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version ya está en npm: se omite (reintento)."
+              continue
+            fi
+            access=""; [ -n "${{ inputs.access }}" ] && access="--access ${{ inputs.access }}"
+            (cd "$dir" && npm publish --provenance $access)
+            published="$published $name@$version"
+          done
+          echo "published=${published# }" >> "$GITHUB_OUTPUT"
+          echo "Publicado:${published:- nada nuevo}"
